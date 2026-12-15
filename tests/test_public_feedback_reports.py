@@ -46,6 +46,17 @@ def test_members_and_viewers_send_reports_that_only_administrators_read(people):
     assert idea["context"] == {}, "nothing is attached unless the reporter chose to"
 
 
+def test_a_report_keeps_the_open_topic_for_readers_to_follow(people):
+    topic = "0123456789abcdef" * 2
+    assert send(people, "member", "The run card never settles.", "topic", context={**CONTEXT, "topic": topic}).status_code == 201
+    assert send(people, "member", "No topic open.", "none", context=CONTEXT).status_code == 201
+    stored = {report["body"]: report["context"] for report in people["owner"].get(people["root"]).json()}
+    assert stored["The run card never settles."] == {**CONTEXT, "topic": topic}
+    assert stored["No topic open."] == CONTEXT, "a report without a topic stores no topic field"
+    for value in ("def", "0123456789ABCDEF" * 2, "x" * 32, topic + "0"):
+        assert send(people, "member", "Bug", "bad-" + value, context={**CONTEXT, "topic": value}).status_code == 422
+
+
 def test_administrators_resolve_and_reopen_reports(people):
     report = send(people, "member", "PDF extraction fails on scanned notes.", "pdf").json()
     path = people["root"] + f"/{report['id']}/resolution"

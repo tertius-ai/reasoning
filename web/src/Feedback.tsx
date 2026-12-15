@@ -2,12 +2,15 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { FailedRequest, PageError, recentFailedRequests, recentPageErrors } from "./diagnostics";
 import { ApiError, Organization, aborted, errorMessage, organizationPath, request } from "./organization-api";
+import { TopicLocation, topicLink } from "./references";
 import { pageRelease } from "./release";
 import "./feedback.css";
 
 type Kind = "bug" | "idea";
 /** Diagnostics a reporter chose to attach; see diagnostics.ts for what each list holds and leaves out. */
-export type Diagnostics = { view: string; release: string; browser: string; viewport: string; requests: FailedRequest[]; errors: PageError[] };
+export type Diagnostics = { view: string; topic?: string; release: string; browser: string; viewport: string; requests: FailedRequest[]; errors: PageError[] };
+/** Where the reporter is: the View text, and the open topic's ID, never a direct conversation's. */
+export type ViewPlace = { view: string; topic?: string };
 export type FeedbackReport = {
   id: string; kind: Kind; body: string; context: Partial<Diagnostics> & { server_release?: string }; created_at: number;
   resolved_at: number | null; resolved_by: string | null; reporter: { id: string; name: string };
@@ -22,8 +25,9 @@ export function BugIcon() {
 const clock = (at: number) => new Date(at * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
-const currentDiagnostics = (view: string): Diagnostics => ({
-  view: view.slice(0, 300),
+const currentDiagnostics = (place: ViewPlace): Diagnostics => ({
+  view: place.view.slice(0, 300),
+  ...(place.topic ? { topic: place.topic } : {}),
   release: pageRelease()?.slice(0, 12) ?? "development",
   browser: navigator.userAgent.slice(0, 300),
   viewport: `${window.innerWidth}×${window.innerHeight}`,
@@ -31,13 +35,22 @@ const currentDiagnostics = (view: string): Diagnostics => ({
   errors: recentPageErrors(),
 });
 
-/** The diagnostics exactly as a report carries them; the preview and Administration both show them this way. */
-function DiagnosticsList({ diagnostics, serverRelease }: { diagnostics: Partial<Diagnostics>; serverRelease?: string }) {
+const LEGACY_TOPIC = /(?:^| · )topic [αβγ] ([a-f0-9]{32})(?= · |$)/u;
+/** The topic a report was sent from: its own field, or the ID inside the View text of a report sent before that field existed. */
+export const reportTopic = (diagnostics: Partial<Diagnostics>) => diagnostics.topic ?? diagnostics.view?.match(LEGACY_TOPIC)?.[1];
+/** The View text left once a topic link stands in for its ID; the organization is the one whose reports are read. */
+const viewRest = (view: string) => view.split(" · ").filter(part => !part.startsWith("topic ") && !part.startsWith("organization ")).join(" · ");
+
+/** The diagnostics exactly as a report carries them; the preview and Administration both show them this way. The open topic
+ * shows as a link with its current name, which the reader resolves with their own access. */
+export function DiagnosticsList({ diagnostics, serverRelease }: { diagnostics: Partial<Diagnostics>; serverRelease?: string }) {
   const requests = diagnostics.requests ?? [], errors = diagnostics.errors ?? [];
+  const topic = reportTopic(diagnostics), rest = topic && diagnostics.view ? viewRest(diagnostics.view) : "";
   return <div className="org-feedback-diagnostics">
     <h4>Current view</h4>
     <dl>
-      {diagnostics.view && <><dt>View</dt><dd>{diagnostics.view}</dd></>}
+      {topic ? <><dt>View</dt><dd><TopicLocation id={topic} />{rest && ` · ${rest}`}</dd></>
+        : diagnostics.view && <><dt>View</dt><dd>{diagnostics.view}</dd></>}
       {diagnostics.release && <><dt>Release</dt><dd>{diagnostics.release}{serverRelease && ` (server ${serverRelease.slice(0, 12)})`}</dd></>}
       {diagnostics.browser && <><dt>Browser</dt><dd>{diagnostics.browser}</dd></>}
       {diagnostics.viewport && <><dt>Window</dt><dd>{diagnostics.viewport}</dd></>}
@@ -70,7 +83,7 @@ function ReportPreview({ kind, text, diagnostics, organization, busy, error, onS
 }
 
 /** The bug button at the right of the account footer. Its form opens beside the sidebar and sends a report to the organization's administrators. */
-export function FeedbackButton({ organization, describeView, onAuthLost }: { organization: Organization; describeView: () => string; onAuthLost: () => void }) {
+export function FeedbackButton({ organization, describeView, onAuthLost }: { organization: Organization; describeView: () => ViewPlace; onAuthLost: () => void }) {
   const [open, setOpen] = useState(false), [kind, setKind] = useState<Kind>("bug"), [text, setText] = useState("");
   const [include, setInclude] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState(""), [sent, setSent] = useState(false);
   // While the preview is open, exactly the diagnostics it shows are the ones sent.
@@ -145,14 +158,15 @@ const fenced = (lines: string[]) => {
   return [fence, ...lines, fence];
 };
 
-/** A report as GitHub-flavoured Markdown, with its diagnostics folded into a <details> block; times are UTC. */
-export function reportMarkdown(report: FeedbackReport): string {
+/** A report as GitHub-flavoured Markdown, with its diagnostics folded into a <details> block; times are UTC. `topicUrl`
+ * links the topic the report was sent from. */
+export function reportMarkdown(report: FeedbackReport, topicUrl?: string): string {
   const context = report.context, requests = context.requests ?? [], errors = context.errors ?? [];
   const lines = [`### ${report.kind === "bug" ? "Bug report" : "Idea"} from ${report.reporter.name} · ${utc(report.created_at)}`, "", report.body];
   if (report.resolved_at) lines.push("", `Resolved ${utc(report.resolved_at)}.`);
   if (!Object.keys(context).length) return lines.join("\n");
   const release = context.release && `${context.release}${context.server_release ? ` (server ${context.server_release.slice(0, 12)})` : ""}`;
-  const facts = [["View", context.view], ["Release", release], ["Browser", context.browser], ["Window", context.viewport]].filter(([, value]) => value);
+  const facts = [["View", context.view], ["Topic", topicUrl], ["Release", release], ["Browser", context.browser], ["Window", context.viewport]].filter(([, value]) => value);
   lines.push("", "<details><summary>Diagnostics</summary>", "", ...facts.map(([label, value]) => `- ${label}: ${value}`),
     "", `**Failed requests (${requests.length})**`,
     ...(requests.length ? fenced(requests.map(item => `${utc(item.at).slice(11, 16)} ${item.method} ${item.path} → ${item.status || "no response"} ${item.detail}`.trimEnd())) : ["None."]),
@@ -171,8 +185,8 @@ type Group = "open" | "resolved";
 const when = (at: number) => new Date(at * 1000);
 
 /** Reports grouped into Open and Resolved; every report and both groups collapse. Resolved starts collapsed. */
-export function FeedbackReports({ reports, busy, onResolve, onCopyFailed }: {
-  reports: FeedbackReport[]; busy: string; onResolve: (report: FeedbackReport) => void; onCopyFailed: () => void;
+export function FeedbackReports({ reports, busy, organizationId, onResolve, onCopyFailed }: {
+  reports: FeedbackReport[]; busy: string; organizationId?: string; onResolve: (report: FeedbackReport) => void; onCopyFailed: () => void;
 }) {
   const [filter, setFilter] = useState<Filter>("all");
   const [groups, setGroups] = useState<ReadonlySet<Group>>(() => new Set(["open"]));
@@ -186,7 +200,9 @@ export function FeedbackReports({ reports, busy, onResolve, onCopyFailed }: {
   const flip = <T,>(set: ReadonlySet<T>, value: T) => { const next = new Set(set); if (!next.delete(value)) next.add(value); return next; };
   const copy = (report: FeedbackReport) => {
     if (!navigator.clipboard) { onCopyFailed(); return; }
-    void navigator.clipboard.writeText(reportMarkdown(report)).then(() => setCopied(report.id), onCopyFailed);
+    const topic = reportTopic(report.context);
+    const url = topic && organizationId ? topicLink(window.location.origin, organizationId, topic) : undefined;
+    void navigator.clipboard.writeText(reportMarkdown(report, url)).then(() => setCopied(report.id), onCopyFailed);
   };
   const shown = reports.filter(report => filter === "all" || report.kind === filter);
   const open = reports.filter(report => !report.resolved_at).length;
@@ -262,7 +278,7 @@ export function FeedbackAdministration({ organizationId, onAuthLost }: { organiz
     {error && <p role="alert" className="org-error">{error}</p>}
     {!reports ? <p role="status" className="org-help">Loading reports…</p>
       : !reports.length ? <p className="org-help">No reports yet. Members send them with the bug button next to their name.</p>
-        : <FeedbackReports reports={reports} busy={busy} onResolve={resolve}
+        : <FeedbackReports reports={reports} busy={busy} organizationId={organizationId} onResolve={resolve}
           onCopyFailed={() => setError("Clipboard unavailable. Expand the report and copy its text manually.")} />}
   </section>;
 }

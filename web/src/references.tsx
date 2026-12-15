@@ -202,6 +202,14 @@ export function ReferenceName({ kind, id }: { kind: ReferenceKind; id: string })
   return <span className="org-reference-name">{value ? "#" + referenceLabel(kind, value) : value === null ? "#unavailable" : "#…"}</span>;
 }
 
+/** A topic link followed by where the topic lives, as in "β-Notes in Research / #algebra". */
+export function TopicLocation({ id }: { id: string }) {
+  const { value } = useReference("topic", id);
+  const topic = value as ResolvedTopic | null | undefined;
+  return <span className="org-topic-location"><ReferenceLink kind="topic" id={id} />
+    {topic && <> in {topic.project_name} / #{topic.channel_name}</>}</span>;
+}
+
 /** Plain text with each reference token replaced by its current name. */
 export function ReferenceText({ text }: { text: string }) {
   const parts: React.ReactNode[] = [];

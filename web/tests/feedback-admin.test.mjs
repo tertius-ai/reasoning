@@ -53,3 +53,30 @@ test("reports are grouped by status; open reports are listed collapsed and resol
   assert.equal((html.match(/aria-expanded="false" aria-controls="org-feedback-report-/g) ?? []).length, 2);
   assert.ok(!html.includes("Copy report"), "copying is offered in an expanded report");
 });
+
+test("the View line links the report's topic with its current name, also for reports from before the topic field", async () => {
+  const references = await server.ssrLoadModule("/src/references.tsx");
+  const topic = "0123456789abcdef".repeat(2), gone = "f".repeat(32);
+  const resolver = new references.ReferenceResolver("org1", async () => ({ projects: {}, topics: { [gone]: null,
+    [topic]: { id: topic, name: "Pieri check", kind: "beta", channel_id: "c", channel_name: "algebra", project_id: "p", project_name: "Research" } } }));
+  resolver.watch("topic", topic); resolver.watch("topic", gone);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const render = diagnostics => renderToStaticMarkup(React.createElement(references.ReferenceContext.Provider, { value: resolver },
+    React.createElement(feedback.DiagnosticsList, { diagnostics })));
+  for (const diagnostics of [{ view: `topic β ${topic} · organization org1 · open: Administration`, topic },
+    { view: `topic β ${topic} · organization org1 · open: Administration` }]) {
+    const html = render(diagnostics);
+    assert.match(html, new RegExp(`<a class="org-reference" href="/organization.html\\?organization=org1&amp;topic=${topic}"[^>]*>β-Pieri check</a>`));
+    assert.ok(html.includes(" in Research / #algebra"), "the topic's project and channel follow its name");
+    assert.ok(html.includes(" · open: Administration") && !html.includes(topic + " ·") && !html.includes("organization org1"),
+      "the link stands in for the IDs; the rest of the view stays");
+  }
+  const other = render({ view: `topic β ${gone} · organization org1` });
+  assert.ok(other.includes("unavailable"), "a topic the reader cannot open, or a deleted one, is not named");
+  assert.ok(render({ view: "direct message · organization org1" }).includes("<dd>direct message · organization org1</dd>"), "a direct message is never linked");
+});
+
+test("a copied report links its topic", () => {
+  const text = feedback.reportMarkdown(bug, "https://chat.example.org/organization.html?organization=o&topic=t");
+  assert.ok(text.includes("- View: Research › #algebra\n- Topic: https://chat.example.org/organization.html?organization=o&topic=t\n- Release:"));
+});
