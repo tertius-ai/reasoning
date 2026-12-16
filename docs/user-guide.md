@@ -57,19 +57,22 @@ offers a new version.
 
 The bug button at the right of your name in the sidebar footer sends a bug or
 an idea to your organization's owners and administrators. **Include
-diagnostics** attaches the current view, release, browser, window size and this
-tab's recent failed requests and page errors; **Preview** shows exactly what
-will be sent.
+diagnostics** attaches the current view, including the open topic (never a
+direct message), the release, browser, window size and this tab's recent failed
+requests and page errors; **Preview** shows exactly what will be sent.
 
 Owners and administrators read reports under **Administration › Feedback**.
 Reports are grouped into **Open** and **Resolved**; Resolved starts collapsed,
 and **All**, **Bugs** and **Ideas** filter both groups. Each report shows its
 first line until expanded. An expanded report shows the full message, the
-reporter, the diagnostics, **Resolve** (or **Reopen**), and **Copy report**,
-which copies the report as Markdown for an issue tracker: the diagnostics are
-folded into a `<details>` block and times are in UTC. The copy includes the
-reporter's name and the view, which names projects and topics, so review it
-before pasting it anywhere public.
+reporter, the diagnostics, **Resolve** (or **Reopen**), and **Copy report**.
+The diagnostics' View line names the topic the report was sent from, with its
+project and channel, and clicking the name closes Administration and opens that
+topic. Names are looked up when you read the report, so a deleted topic shows as
+unavailable. **Copy report** copies the report as Markdown for an issue tracker:
+the diagnostics, with a link to the topic, are folded into a `<details>` block
+and times are in UTC. The copy includes the reporter's name and the view, so
+review it before pasting it anywhere public.
 
 ## Conversations
 

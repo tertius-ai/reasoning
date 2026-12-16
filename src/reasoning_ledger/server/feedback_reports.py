@@ -3,9 +3,10 @@
 Copyright Benjamin Antieau and Deven Manam. SPDX-License-Identifier: Apache-2.0
 
 Every human member, viewers included, can send a report. A report holds what its author wrote and, only when they
-chose to attach them after a preview, diagnostics: where they were (identifiers only; a direct conversation is never
-named), the page's release, their browser and window size, the tab's last failed requests (method, path without its
-query, status and the server's error text; never a body) and its last page errors. The server adds its own release.
+chose to attach them after a preview, diagnostics: where they were (identifiers only, plus the open topic's ID so
+readers can open it with their own access; a direct conversation is never named), the page's release, their browser
+and window size, the tab's last failed requests (method, path without its query, status and the server's error text;
+never a body) and its last page errors. The server adds its own release.
 """
 
 import json
@@ -105,6 +106,8 @@ class PageError(RequestInput):
 
 class FeedbackContext(RequestInput):
     view: Annotated[str, Field(max_length=300)] = ""
+    # The open topic, which readers open from the report under their own access. Never a direct conversation.
+    topic: Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")] | None = None
     release: Annotated[str, Field(max_length=80)] = ""
     browser: Annotated[str, Field(max_length=300)] = ""
     viewport: Annotated[str, Field(max_length=40)] = ""
@@ -130,7 +133,7 @@ def install_routes(app: FastAPI, store: Store, authenticated: Callable, release:
 
     @app.post(root, status_code=201)
     def send(organization_id: str, body: FeedbackReport, user: User):
-        context = body.context.model_dump() if body.context is not None else None
+        context = body.context.model_dump(exclude_none=True) if body.context is not None else None
         return reports.send(user, organization_id, body.kind, body.body, body.client_id, context)
 
     @app.get(root)

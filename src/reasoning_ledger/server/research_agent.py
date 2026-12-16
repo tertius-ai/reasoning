@@ -390,13 +390,14 @@ class ResearchAgent:
         Returns whether the run was completed here (False: another attempt or path already fenced it), or None when
         retries stopped for shutdown. Only None ends the turn early; a fenced run still records its failure.
         """
+        if outcome.get("error") == "execution_not_authorized":
+            outcome["refusal"] = self.client.refusal
         return persist_completion(lambda: self.inference.finish(self.row, status, **outcome), stopped=self.stop_requested,
                                   warning="Native result persistence is busy; retained result will be retried")
 
     def _compaction_complete(self, payload, timeout):
-        import asyncio
-
-        return asyncio.run(self.client.submit_with_credit_retry(payload, timeout=timeout, purpose="compaction"))
+        # The instance's complete() is this method while compaction runs; a refused summary call is reported like any other.
+        return ResearchCompletion.complete(self.client, payload, timeout=timeout, purpose="compaction")
 
     def _stopped(self):
         self.cancelled = bool(self.stop_requested() or time.monotonic() >= self.deadline or self.inference.stopped(self.row))

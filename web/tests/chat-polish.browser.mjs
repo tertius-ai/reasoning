@@ -56,6 +56,11 @@ test("progress follows its human message, retained failures stay inspectable, an
         { ...base, id: "working", status: "running", activity: [{ sequence: 1, phase: "round", round: 1 }] },
         { ...base, id: "failed", status: "failed", error_code: "provider_credit",
           diagnostics: { message: "Check provider credit.", action: "Inspect the provider account.", http_status: 402 } },
+        { ...base, id: "refused-budget", status: "failed", error_code: "execution_not_authorized",
+          diagnostics: { category: "admission", refusal: "goal_budget", used_microusd: 11010000, limit_microusd: 12000000, estimate_microusd: 3200000,
+            message: "The goal's budget cannot cover the next model call. $11.01 of its $12.00 is used or held, and the next call is estimated at $3.20.",
+            action: "Create a new goal with a larger budget, or with a less expensive model." } },
+        { ...base, id: "refused-unrecorded", status: "failed", error_code: "execution_not_authorized", diagnostics: null },
         { ...base, id: "waiting-review", status: "succeeded", answer_state: { status: "waiting", reason: "independent review",
           checkpoint: { summary: "The finite case is settled.", remaining: "Check the infinite case.", sources: ["Lemma 2"] } } },
         { ...base, id: "continued-coordinator", status: "succeeded", agent: { role: "coordinator", root_run: "continued-coordinator" },
@@ -79,6 +84,15 @@ test("progress follows its human message, retained failures stay inspectable, an
     const failed = page.locator('[data-run-id="failed"]');
     await failed.locator("summary").click(); await failed.getByText("Check provider credit.", { exact: true }).waitFor();
     await failed.getByText("Inspect the provider account.", { exact: true }).waitFor();
+    // A refused next call names the check that refused it and what to change; a run without a recorded reason stays generic.
+    const generic = /Execution stopped before another call could be authorized/;
+    const refused = page.locator('[data-run-id="refused-budget"]');
+    await refused.locator("summary").click();
+    await refused.getByText("$11.01 of its $12.00 is used or held, and the next call is estimated at $3.20.").waitFor();
+    await refused.getByText("Create a new goal with a larger budget, or with a less expensive model.", { exact: true }).waitFor();
+    assert.equal(await refused.getByText(generic).count(), 0);
+    const unrecorded = page.locator('[data-run-id="refused-unrecorded"]');
+    await unrecorded.locator("summary").click(); await unrecorded.getByText(generic).waitFor();
     // The ⓘ beside the model under the message box opens the selected model's capabilities.
     await page.getByRole("button", { name: "Model details", exact: true }).click();
     const capabilities = page.getByRole("group", { name: "Effective model capabilities", exact: true });

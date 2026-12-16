@@ -1936,7 +1936,8 @@ export function OrganizationApp({ user, onAccount, onAuthenticated, onSignedOut,
       if(query.get("organization")) setOrganizationId(query.get("organization"));
       const loaded = loadedHierarchy.current, sameOrganization = loaded && (!query.get("organization") || query.get("organization") === loaded.organization);
       const linked = topicId ?? (projectId && !view && sameOrganization ? projectTopic(loaded.tree, projectId) : undefined);
-      if (linked) { setHelpOpen(false); setSearch(""); setSelection({ topic: linked, anchor: null, message: topicId ? message : undefined }); }
+      // A link followed from Administration, such as a feedback report's topic, closes it to show the topic.
+      if (linked) { setHelpOpen(false); setAdmin(false); setSearch(""); setSelection({ topic: linked, anchor: null, message: topicId ? message : undefined }); }
       if (!view && (topicId || projectId)) {
         pendingLink.current = { organization: query.get("organization"), topic: topicId, project: topicId ? undefined : projectId };
         if (sameOrganization) checkLink(loaded.organization, loaded.tree);
@@ -2001,13 +2002,14 @@ export function OrganizationApp({ user, onAccount, onAuthenticated, onSignedOut,
   const draft = drafts[draftKey] ?? { text: "", clientId: "", attempted: false };
   const preferenceRefresh = useCallback(() => setRefresh((value) => value + 1), []);
   // Where a bug report was written, by identifiers only; a direct conversation is never named.
-  const describeView = () => [
+  // A report links the open topic by its ID; a direct conversation is never named.
+  const describeView = () => ({ topic: !knowledgeView && !direct && topic ? topic.id : undefined, view: [
     knowledgeView ? "knowledge " + knowledgeView : direct ? "direct message" : topic ? `topic ${KIND_SYMBOL[topic.kind]} ${topic.id}` : "no topic open",
     ...(organization ? ["organization " + organization.id] : []),
     ...[admin && "Administration", tool && { knowledge: "Knowledge", prices: "Model capabilities", usage: "Usage and energy", bots: "My bots" }[tool],
       information && "Information", helpOpen && "Help", shortcutsOpen && "Keyboard shortcuts", entitySettings && entitySettings.kind + " settings",
     ].filter(Boolean).map(name => "open: " + name),
-  ].join(" · ");
+  ].join(" · ") });
   const beginCreation = (kind: Creation, parentId?: string) => { setCreationParent(parentId); setCreation(kind); };
   // Signing out unmounts this workspace, which discards drafts, retained attempts, and shared reads.
   const authLost = onSignedOut;
