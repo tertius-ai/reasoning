@@ -244,8 +244,9 @@ class InferenceWorker:
                 usage=usage,
                 no_charge=not submitted or isinstance(exc, ProviderError) and exc.no_charge,
                 error=exc.code if isinstance(exc, ProviderError) else "execution_not_authorized",
+                refusal=None if isinstance(exc, ProviderError) else getattr(exc, "diagnostics", None),
             )
-            diagnostics = exc.diagnostics if isinstance(exc, ProviderError) else None
+            diagnostics = getattr(exc, "diagnostics", None)
         finally:
             if call_id is not None:
                 from .usage_store import UsageStore

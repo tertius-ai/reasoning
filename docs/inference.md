@@ -666,6 +666,34 @@ excluded. A displayed held reservation is explicitly labeled
 **Budget held**, separate from the provider's actual charge. Status guidance
 does not establish whether an ambiguous submission incurred a bill.
 
+A run whose next call the server itself refuses ends with the error code
+`execution_not_authorized`, or is cancelled with the code of the stop that reached
+it (`agents_paused`, `goal_stopped`, `reviewer_authorization_changed`,
+`requester_unavailable` or `key_disabled`). The refused call is never submitted
+and has no provider receipt, so the run's finishing event retains the refusal. Its
+diagnostics have category `admission` and a `refusal` from a fixed list, each with
+a static message and action that the run card and a retained partial message show:
+
+| `refusal` | The check that refused the call |
+| --- | --- |
+| `goal_budget` | The goal's budget cannot cover the call's estimate |
+| `goal_deadline` | The goal's time limit has passed |
+| `goal_inactive` | The goal is paused, blocked, ended or otherwise no longer active |
+| `agents_paused` | The request's agents are paused |
+| `run_cancelled` | The run was cancelled |
+| `run_superseded` | The attempt had already been stopped or replaced |
+| `reviewer_changed` | Topic settings no longer allow the reviewer model |
+| `requester_access` | The requester can no longer write in the topic |
+| `key_disabled` | The run's provider key is disabled |
+| `context_too_long` | The context leaves no room for output, counting bytes as tokens |
+| `output_limit` | The requested output limit is above the model's advertised maximum |
+| `attachment_access` | An attachment in the context is no longer available to the requester |
+| `knowledge_access` | A topic whose knowledge the run used is no longer available to the requester |
+
+`goal_budget` also carries `used_microusd`, `limit_microusd` and
+`estimate_microusd`. A person's own cancellation keeps its plain code, and a run
+without a recorded refusal shows a general explanation.
+
 To investigate a failed or partial answer, export its topic JSON and inspect all
 calls belonging to the run in **Usage and energy → Inference ledger**. Compare
 each generation ID, reported input/output/reasoning tokens, actual cost and held

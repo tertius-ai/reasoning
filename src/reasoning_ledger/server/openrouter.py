@@ -305,6 +305,10 @@ def protocol_diagnostics(stage: str, rule=None, received_bytes=None, field=None,
 
 
 def safe_diagnostics(value: object) -> dict | None:
+    if isinstance(value, dict) and value.get("category") == "admission":
+        from .admission import refusal_diagnostics
+
+        return refusal_diagnostics(value.get("refusal"), value)
     if (isinstance(value, dict) and value.get("category") == "protocol"
             and isinstance(value.get("protocol_stage"), str) and value["protocol_stage"] in PROTOCOL_STAGES):
         return protocol_diagnostics(value["protocol_stage"], value.get("protocol_rule"), value.get("received_bytes"),

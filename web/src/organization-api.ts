@@ -127,6 +127,8 @@ export type OrganizationPrices = { models: ModelPrice[]; allowed_models: string[
   retention?: Retention; recommendations?: ModelRecommendations; benchmarks?: ModelBenchmarks };
 export type ProviderDiagnostics = { http_status?: number; category: string; message: string; action: string;
   phase?: "http" | "stream"; limit_source?: string; reason?: string; protocol_stage?: string;
+  /** Which of the server's own checks refused the run's next model call, with the goal's amounts for a budget refusal. */
+  refusal?: string; used_microusd?: number; limit_microusd?: number; estimate_microusd?: number;
   /** Why OpenRouter found no endpoint: "data_policy" when the organization's privacy settings exclude the model. */
   unmatched?: "data_policy" | "parameters" | "providers" | "model" };
 export type InferenceCall = { id: string; sequence: number; run_id: string; request_id: string; requested_by: string; actor_name: string;

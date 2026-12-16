@@ -255,6 +255,14 @@ class UsageStore:
 
     @staticmethod
     def diagnostics(db, run_id: str) -> dict | None:
+        """Why the run's next call was refused, when its finishing event says so, or else its last call's diagnostics."""
+        finished = db.execute(
+            "SELECT e.event_json FROM llm_runs r JOIN llm_events e ON e.organization_id=r.organization_id AND e.run_id=r.id "
+            "WHERE r.id=? AND r.status IN ('failed','cancelled') AND json_extract(e.event_json,'$.type')='state' "
+            "ORDER BY e.sequence DESC LIMIT 1", (run_id,)).fetchone()
+        refusal = json.loads(finished[0]).get("diagnostics") if finished else None
+        if refusal:
+            return refusal
         row = db.execute(
             """SELECT e.data_json FROM inference_calls i JOIN inference_call_events e ON e.call_id=i.id
             WHERE i.run_id=? AND i.sequence=(SELECT MAX(sequence) FROM inference_calls WHERE run_id=?)

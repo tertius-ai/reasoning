@@ -15,6 +15,7 @@ from decimal import Decimal
 
 import httpx
 
+from .admission import AdmissionRefused, refused_by
 from .event_blobs import stored_request
 from .inference_timing import Spans
 from .openrouter import (
@@ -143,6 +144,7 @@ class ResearchCompletion:
         self.last_call_id, self.last_generation = None, None
         self.context_transform = None
         self.failure_code = None
+        self.refusal = None
         self.no_charge = True
         self.state_sequence = 0
         self.cancelled = lambda: False
@@ -156,19 +158,21 @@ class ResearchCompletion:
         self._reviewer, self._side, self._prefix = None, None, None
         self._cache_end = None
 
-    def complete(self, payload, *, timeout):
+    def complete(self, payload, *, timeout, purpose=None):
         if self.worker_spans is not None and "executor_start" not in self.worker_spans.values:
             self.worker_spans.mark("executor_start")
         spans = Spans("provider")
         if self.context_transform:
             payload = self.context_transform(payload)
         spans.mark("context_transform")
+        self.refusal = None
         try:
-            return asyncio.run(self.submit_with_credit_retry(payload, timeout=timeout, spans=spans))
-        except StoreError:
+            return asyncio.run(self.submit_with_credit_retry(payload, timeout=timeout, purpose=purpose, spans=spans))
+        except StoreError as exc:
             # Admission failed before a submission receipt. Earlier paid calls
             # stay in aggregate(); do not reserve or replay the refused call.
             self.failure_code = "execution_not_authorized"
+            self.refusal = getattr(exc, "diagnostics", None)
             raise ProviderError(self.failure_code, no_charge=True) from None
 
     async def submit_with_credit_retry(self, payload, *, timeout, purpose=None, spans=None):
@@ -233,8 +237,8 @@ class ResearchCompletion:
         from .media_context import authorize_captured_media
         from .research_scope import authorize_knowledge_sources
 
-        authorize_captured_media(self.inference.store, self.row, messages)
-        authorize_knowledge_sources(self.inference.store, self.row)
+        refused_by("attachment_access", authorize_captured_media, self.inference.store, self.row, messages)
+        refused_by("knowledge_access", authorize_knowledge_sources, self.inference.store, self.row)
         if any(ord(character) < 32 or ord(character) > 126 for character in key):
             raise ProviderError("provider_key_invalid", no_charge=True)
         spans.mark("media_check")
@@ -360,7 +364,8 @@ class ResearchCompletion:
                 code, free = exc.code, not submitted or exc.no_charge
                 diagnostics = exc.diagnostics
             elif isinstance(exc, StoreError):
-                code, free, diagnostics = "execution_not_authorized", not submitted, None
+                code, free, diagnostics = "execution_not_authorized", not submitted, getattr(exc, "diagnostics", None)
+                self.refusal = diagnostics
             elif isinstance(exc, (UnicodeError, ValueError, TypeError, KeyError, AttributeError, RecursionError)):
                 code, free, diagnostics = "provider_protocol", not submitted, None
             else:
@@ -399,8 +404,10 @@ class ResearchCompletion:
         goal = ResearchGoals.execution_goal(db, self.row["id"])
         if not goal:
             return
-        if goal["status"] not in {"active", "complete"} or goal["deadline_at"] <= int(time.time()):
-            raise StoreError(409, "goal time budget exhausted")
+        if goal["status"] not in {"active", "complete"}:
+            raise AdmissionRefused(409, "goal time budget exhausted", "goal_inactive")
+        if goal["deadline_at"] <= int(time.time()):
+            raise AdmissionRefused(409, "goal time budget exhausted", "goal_deadline")
         known = sum(usage.cost_microusd for usage in self.calls)
         prior = db.execute(
             "SELECT COALESCE(SUM(CASE WHEN r.accounting_state='settled' THEN COALESCE(r.actual_microusd,0) "
@@ -410,7 +417,8 @@ class ResearchCompletion:
             (goal["id"], self.row["id"]),
         ).fetchone()[0]
         if prior + known + reserve > goal["budget_microusd"]:
-            raise StoreError(409, "goal cost budget cannot cover this provider call")
+            raise AdmissionRefused(409, "goal cost budget cannot cover this provider call", "goal_budget",
+                                   used_microusd=prior + known, limit_microusd=goal["budget_microusd"], estimate_microusd=reserve)
 
     def _save_session(self, payload, call, response=None, *, opening=None):
         """Retain the session; ``opening`` also records the call's round event and reads the output prefix."""

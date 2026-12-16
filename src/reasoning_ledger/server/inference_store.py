@@ -9,8 +9,9 @@ import time
 from dataclasses import replace
 from datetime import UTC, datetime
 
+from .admission import STOPS, AdmissionRefused, refusal_diagnostics
 from .inference_credit import lock as credit_lock
-from .openrouter import OUTPUT_RESERVATION_TOKENS, REGIONS, RETENTION_MODES, STRATEGIES, Quote, Usage, routing_policy
+from .openrouter import OUTPUT_RESERVATION_TOKENS, REGIONS, RETENTION_MODES, STRATEGIES, Quote, Usage, routing_policy, safe_diagnostics
 from .provider_keys import active_key
 from .store import Store, StoreError, _id, _row
 
@@ -321,10 +322,10 @@ class InferenceStore:
         if requested is None:
             requested = min(OUTPUT_RESERVATION_TOKENS, quote.max_completion_tokens)
         if requested > quote.max_completion_tokens:
-            raise StoreError(400, "output limit exceeds the model's advertised maximum")
+            raise AdmissionRefused(400, "output limit exceeds the model's advertised maximum", "output_limit")
         capacity = min(requested, quote.context_length - prompt_bound)
         if capacity < 16:
-            raise StoreError(400, "context leaves insufficient output capacity")
+            raise AdmissionRefused(400, "context leaves insufficient output capacity", "context_too_long")
         return capacity
 
     def reserve_continuation(self, row, amount):
@@ -332,9 +333,7 @@ class InferenceStore:
         with self.store.transaction(write=True) as db:
             credit_lock(self.store, db, row["organization_id"])
             current = _row(db.execute(self._joined() + "WHERE r.id=?", (row["id"],)).fetchone())
-            if (current["status"] != "running" or current["attempt_id"] != row["attempt_id"]
-                    or self._stop_reason(db, current)):
-                raise StoreError(409, "execution no longer authorized")
+            self._require_authorized(db, row, current)
             from .research_goals import ResearchGoals
 
             goal = db.execute(
@@ -343,8 +342,10 @@ class InferenceStore:
                 "AND json_extract(e.event_json,'$.type')='review')",
                 (row["id"], row["id"]),
             ).fetchone()
-            if goal and ResearchGoals.view(db, goal)["used_or_held_microusd"] + amount > goal["budget_microusd"]:
-                raise StoreError(409, "goal inference budget cannot cover the next agent call")
+            used = ResearchGoals.view(db, goal)["used_or_held_microusd"] if goal else 0
+            if goal and used + amount > goal["budget_microusd"]:
+                raise AdmissionRefused(409, "goal inference budget cannot cover the next agent call", "goal_budget",
+                                       used_microusd=used, limit_microusd=goal["budget_microusd"], estimate_microusd=amount)
             db.execute("UPDATE llm_runs SET reserved_microusd=reserved_microusd+? WHERE id=?", (amount, row["id"]))
 
     def reserve_next_call(self, row, estimate, *, spans=None, admit=None):
@@ -361,9 +362,7 @@ class InferenceStore:
                 if spans is not None:
                     spans.mark("goal_admission")
             current = _row(db.execute(self._joined() + "WHERE r.id=?", (row["id"],)).fetchone())
-            if (current["status"] != "running" or current["attempt_id"] != row["attempt_id"]
-                    or self._stop_reason(db, current)):
-                raise StoreError(409, "execution no longer authorized")
+            self._require_authorized(db, row, current)
             prior = db.execute(
                 "SELECT COALESCE(SUM(CASE json_extract(e.data_json,'$.accounting_state') "
                 "WHEN 'settled' THEN COALESCE(json_extract(e.data_json,'$.actual_microusd'),0) "
@@ -635,6 +634,31 @@ class InferenceStore:
             return "key_disabled"
         return None
 
+    def _require_authorized(self, db: sqlite3.Connection, row: dict, current: dict) -> None:
+        """Refuse a call of an attempt that no longer runs, or that a stop condition has reached."""
+        if current["status"] != "running" or current["attempt_id"] != row["attempt_id"]:
+            raise AdmissionRefused(409, "execution no longer authorized", "run_superseded")
+        stop = self._stop_reason(db, current)
+        if stop:
+            raise AdmissionRefused(409, "execution no longer authorized", self._admission_reason(db, current["id"], stop))
+
+    @staticmethod
+    def _admission_reason(db: sqlite3.Connection, run_id: str, stop: str) -> str:
+        """The allowlisted reason for a stop code; a stopped goal is either out of time or no longer active."""
+        if stop == "goal_stopped":
+            from .research_goals import ResearchGoals
+
+            goal = ResearchGoals.execution_goal(db, run_id)
+            if goal and goal["status"] in {"active", "complete"} and goal["deadline_at"] <= int(time.time()):
+                return "goal_deadline"
+        return STOPS[stop]
+
+    def _stop_diagnostics(self, db: sqlite3.Connection, run_id: str, code: str | None) -> dict | None:
+        """What to change after a stop code ended a run; a person's own cancellation needs no explanation."""
+        if code not in STOPS or code == "cancel_requested":
+            return None
+        return refusal_diagnostics(self._admission_reason(db, run_id, code))
+
     def claim(self) -> dict | None:
         with self.store.transaction(write=True) as db:
             rows = db.execute(
@@ -668,7 +692,9 @@ class InferenceStore:
                         "UPDATE llm_runs SET status='cancelled',finished_at=?,error_code=?,accounting_state='released' WHERE id=?",
                         (int(time.time()), reason, row["id"]),
                     )
-                    self._event(db, row["organization_id"], row["id"], {"type": "state", "status": "cancelled", "error_code": reason})
+                    refusal = self._stop_diagnostics(db, row["id"], reason)
+                    self._event(db, row["organization_id"], row["id"], {
+                        "type": "state", "status": "cancelled", "error_code": reason, **({"diagnostics": refusal} if refusal else {})})
                     continue
                 attempt = _id()
                 db.execute(
@@ -686,8 +712,7 @@ class InferenceStore:
     def execution_key(self, row: dict) -> str:
         with self.store.transaction() as db:
             current = _row(db.execute(self._joined() + "WHERE r.id=?", (row["id"],)).fetchone())
-            if current["status"] != "running" or current["attempt_id"] != row["attempt_id"] or self._stop_reason(db, current):
-                raise StoreError(409, "execution no longer authorized")
+            self._require_authorized(db, row, current)
             key = _row(
                 db.execute(
                     "SELECT * FROM provider_keys WHERE organization_id=? AND id=?", (row["organization_id"], row["key_id"])
@@ -737,7 +762,9 @@ class InferenceStore:
         no_charge: bool = False,
         error: str | None = None,
         accounting_unknown: bool = False,
+        refusal: dict | None = None,
     ) -> bool:
+        """Complete the attempt. ``refusal`` is the diagnostics of the admission check that refused its next call."""
         with self.store.transaction(write=True) as db:
             credit_lock(self.store, db, row["organization_id"])
             current = _row(db.execute("SELECT * FROM llm_runs WHERE id=?", (row["id"],)).fetchone())
@@ -752,7 +779,9 @@ class InferenceStore:
             from .message_replies import answered
             from .research_answers import retained_answer
 
-            content = retained_answer(db, current, status, error)
+            # The refused call has no receipt of its own, so the finishing event keeps the reason.
+            refusal = safe_diagnostics(refusal) or self._stop_diagnostics(db, row["id"], error)
+            content = retained_answer(db, current, status, error, refusal=refusal)
             side = db.execute("SELECT * FROM side_chat_runs WHERE request_id=?", (current["request_id"],)).fetchone()
             if content.strip() and side is not None:
                 # A side-chat answer stays in its owner's side chat; it is never posted to the topic.
@@ -807,7 +836,8 @@ class InferenceStore:
                 db,
                 row["organization_id"],
                 row["id"],
-                {"type": "state", "status": status, "error_code": error, "accounting_state": accounting},
+                {"type": "state", "status": status, "error_code": error, "accounting_state": accounting,
+                 **({"diagnostics": refusal} if refusal else {})},
             )
             return True
 

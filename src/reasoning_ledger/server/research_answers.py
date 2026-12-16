@@ -72,7 +72,7 @@ def waits(db, row):
     return {"waits": found, "compute_available": ComputeStore.available(db, row["organization_id"])}
 
 
-def retained_answer(db, row, status, error):
+def retained_answer(db, row, status, error, *, refusal=None):
     state = answer_state(db, row, status=status, error=error)
     checkpoint = state["checkpoint"]
     text = unwrapped_reply(row["output_text"])
@@ -105,7 +105,7 @@ def retained_answer(db, row, status, error):
         from .openrouter import safe_diagnostics
         from .usage_store import UsageStore
 
-        diagnostic = safe_diagnostics(UsageStore.diagnostics(db, row["id"]))
+        diagnostic = refusal or safe_diagnostics(UsageStore.diagnostics(db, row["id"]))
         if diagnostic:
             text += "\n\n" + diagnostic["message"] + " " + diagnostic["action"]
     return text
